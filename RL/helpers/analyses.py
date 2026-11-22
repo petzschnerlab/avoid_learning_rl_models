@@ -796,6 +796,213 @@ class Analyses(Plotting):
 
         return friedman_results, posthoc_results
 
+    def fit_group_bmc(self, log_evidence: pd.DataFrame) -> tuple:
+
+        """
+        Run random-effects Bayesian model selection (Stephan et al., 2009; Rigoux et al., 2014) on one set of participants,
+        using the groupBMC package (a Python port of VBA_groupBMC from Lionel Rigoux's VBA toolbox).
+
+        Parameters
+        ----------
+        log_evidence : pd.DataFrame
+            One row per participant (index) and one column per model, containing each participant's log model evidence.
+
+        Returns
+        -------
+        summary : pd.DataFrame
+            One row per model with the expected model frequency, its posterior SD and 95% credible interval,
+            the exceedance probability, the protected exceedance probability, and the Bayesian omnibus risk.
+        attributions : pd.DataFrame
+            Each participant's posterior probability of belonging to each model.
+        free_energy : float
+            The free energy (approximate log evidence) of the fitted group model, used for the between-group test.
+        """
+
+        from groupBMC.groupBMC import GroupBMC
+
+        L = log_evidence.to_numpy(dtype=float).T # K models x N participants
+        bmc = GroupBMC(L)
+        result = bmc.get_result()
+        bor = scipy.special.expit(bmc.F0() - bmc.F1()) # Bayesian omnibus risk, as computed in GroupBMC.get_result
+
+        #95% credible intervals from the marginal Beta distributions of the posterior Dirichlet
+        alpha = getattr(bmc, '\u03b1').flatten() # Posterior Dirichlet parameters (the attribute is named with the Greek letter alpha)
+        ci_lower = scipy.stats.beta.ppf(.025, alpha, alpha.sum() - alpha)
+        ci_upper = scipy.stats.beta.ppf(.975, alpha, alpha.sum() - alpha)
+
+        summary = pd.DataFrame({'n': L.shape[1],
+                                'expected_frequency': result.frequency_mean,
+                                'frequency_sd': np.sqrt(result.frequency_var),
+                                'frequency_ci_lower': ci_lower,
+                                'frequency_ci_upper': ci_upper,
+                                'exceedance_probability': result.exceedance_probability,
+                                'protected_exceedance_probability': result.protected_exceedance_probability,
+                                'bayesian_omnibus_risk': bor},
+                               index=pd.Index(log_evidence.columns, name='model'))
+        attributions = pd.DataFrame(result.attribution.T, index=log_evidence.index, columns=log_evidence.columns)
+
+        return summary, attributions, bmc.F[-1]
+
+    def bayesian_model_selection(self, individual_fits: pd.DataFrame, participant_groups: pd.Series, criterion: str = 'BIC') -> tuple:
+
+        """
+        Random-effects Bayesian model selection (Stephan et al., 2009; Rigoux et al., 2014), which treats the model as a
+        random effect across participants. It estimates each model's population frequency and the protected exceedance
+        probability that each model is the most frequent, across all participants and within each group.
+
+        It also tests whether model frequencies differ between groups (Rigoux et al., 2014; VBA_groupBMC_btwGroups):
+        the free energies of the groups fitted separately (frequencies differ) are compared with the free energy
+        of all participants pooled (frequencies are equal).
+
+        The log model evidence is approximated as -criterion/2 (e.g., -BIC/2).
+
+        Parameters
+        ----------
+        individual_fits : pd.DataFrame
+            DataFrame with a 'participant' column and one column per model containing each participant's fit value (e.g., BIC).
+        participant_groups : pd.Series
+            The group of each participant, indexed by participant.
+        criterion : str, optional
+            Name of the fit criterion, used in the output file names. Default is 'BIC'.
+
+        Returns
+        -------
+        bmc_results : pd.DataFrame
+            One row per group ('all' plus each group) and model with the expected frequencies, exceedance probabilities,
+            protected exceedance probabilities, and Bayesian omnibus risk.
+        between_groups : pd.DataFrame
+            Results of the test of whether model frequencies differ between groups.
+
+        Returns (External)
+        ------------------
+        RL/stats/group_{criterion}_BMC : csv
+            CSV file containing the Bayesian model selection results, for all participants and each group.
+        RL/stats/group_{criterion}_BMC_between_groups : csv
+            CSV file containing the between-group test.
+        RL/stats/group_{criterion}_BMC_attributions : csv
+            CSV file containing each participant's posterior probability of belonging to each model.
+        """
+
+        log_evidence = -individual_fits.set_index('participant').astype(float) / 2
+
+        #Model selection requires at least two models
+        if log_evidence.shape[1] < 2:
+            warnings.warn(f'Only one model provided; skipping {criterion} Bayesian model selection.')
+            return None, None
+
+        #All participants
+        summary, attributions, free_energy_pooled = self.fit_group_bmc(log_evidence)
+        bmc_results = [summary.assign(group='all')]
+
+        #Each group separately
+        participant_groups = participant_groups.reindex(log_evidence.index)
+        group_order = ['no pain', 'acute pain', 'chronic pain']
+        groups = [g for g in group_order if g in participant_groups.values]
+        groups += [g for g in participant_groups.dropna().unique() if g not in groups]
+        free_energy_separate = 0
+        for group in groups:
+            group_summary, _, group_free_energy = self.fit_group_bmc(log_evidence[participant_groups == group])
+            bmc_results.append(group_summary.assign(group=group))
+            free_energy_separate += group_free_energy
+
+        bmc_results = pd.concat(bmc_results).reset_index().set_index(['group', 'model'])
+
+        #Between-group test: P(equal frequencies) = 1 / (1 + exp(F_separate - F_pooled))
+        between_groups = pd.DataFrame({'groups': ', '.join(groups),
+                                       'free_energy_separate': free_energy_separate,
+                                       'free_energy_pooled': free_energy_pooled,
+                                       'log_bayes_factor_different_vs_equal': free_energy_separate - free_energy_pooled,
+                                       'p_equal_frequencies': scipy.special.expit(free_energy_pooled - free_energy_separate),
+                                       'p_different_frequencies': scipy.special.expit(free_energy_separate - free_energy_pooled)},
+                                      index=[criterion]) if len(groups) > 1 else None
+
+        #Save as csv files
+        os.makedirs('RL/stats', exist_ok=True)
+        bmc_results.to_csv(f'RL/stats/group_{criterion}_BMC.csv')
+        attributions.insert(0, 'pain_group', participant_groups)
+        attributions.to_csv(f'RL/stats/group_{criterion}_BMC_attributions.csv')
+        if between_groups is not None:
+            between_groups.to_csv(f'RL/stats/group_{criterion}_BMC_between_groups.csv')
+
+        return bmc_results, between_groups
+
+    def compute_model_ranks(self, individual_fits: pd.DataFrame, participant_groups: pd.Series, criterion: str = 'BIC') -> pd.DataFrame:
+
+        """
+        Rank the models within each participant by their fit (1 = best, i.e., lowest criterion value) and summarize
+        how often each model was the best, 2nd best, ..., worst fit, across all participants and within each group.
+
+        Two summary scores are computed for each model:
+            best_minus_worst: % of participants with the model as the best fit minus % with it as the worst fit.
+            weighted_score: the mean linearly weighted rank, S_m = (1/N) * sum_i (c - r_im) / (c - 1),
+                where r_im is model m's rank for participant i and c = (K + 1) / 2 is the middle rank of K models.
+                With five models the weights are best = +1.00, 2nd = +.50, 3rd = 0, 4th = -.50, worst = -1.00,
+                so the score ranges from -1 (always worst) to +1 (always best), and 0 is neutral.
+
+        Parameters
+        ----------
+        individual_fits : pd.DataFrame
+            DataFrame with a 'participant' column and one column per model containing each participant's fit value (e.g., BIC).
+        participant_groups : pd.Series
+            The group of each participant, indexed by participant.
+        criterion : str, optional
+            Name of the fit criterion, used in the output file name. Default is 'BIC'.
+
+        Returns
+        -------
+        rank_results : pd.DataFrame
+            One row per group ('all' plus each group) and model, with n, the percentage of participants at each rank,
+            best_minus_worst, and weighted_score. Models are listed in the same order within each group
+            (by their weighted score across all participants).
+
+        Returns (External)
+        ------------------
+        RL/stats/group_{criterion}_model_ranks : csv
+            CSV file containing the rank distributions and summary scores.
+        """
+
+        fits = individual_fits.set_index('participant').astype(float)
+        number_of_models = fits.shape[1]
+
+        #Ranking requires at least two models
+        if number_of_models < 2:
+            warnings.warn(f'Only one model provided; skipping {criterion} model ranks.')
+            return None
+
+        #Rank models within each participant (ties are practically impossible with continuous fit values)
+        ranks = fits.rank(axis=1, method='min')
+        rank_labels = ['best'] + [f'rank_{k}' for k in range(2, number_of_models)] + ['worst']
+        middle_rank = (number_of_models + 1) / 2
+
+        #All participants, then each group
+        participant_groups = participant_groups.reindex(ranks.index)
+        group_order = ['no pain', 'acute pain', 'chronic pain']
+        groups = [g for g in group_order if g in participant_groups.values]
+        groups += [g for g in participant_groups.dropna().unique() if g not in groups]
+
+        rank_results = []
+        for group in ['all'] + groups:
+            group_ranks = ranks if group == 'all' else ranks[participant_groups == group]
+            summary = pd.DataFrame(index=pd.Index(fits.columns, name='model'))
+            summary['n'] = len(group_ranks)
+            for k, label in enumerate(rank_labels, start=1):
+                summary[f'percent_{label}'] = (group_ranks == k).mean() * 100
+            summary['best_minus_worst'] = summary['percent_best'] - summary['percent_worst']
+            summary['weighted_score'] = ((middle_rank - group_ranks) / (middle_rank - 1)).mean()
+            rank_results.append(summary.assign(group=group))
+
+        rank_results = pd.concat(rank_results).reset_index().set_index(['group', 'model'])
+
+        #Order models consistently by their weighted score across all participants
+        model_order = rank_results.loc['all', 'weighted_score'].sort_values(ascending=False).index
+        rank_results = rank_results.reindex(pd.MultiIndex.from_product([['all'] + groups, model_order], names=['group', 'model']))
+
+        #Save as csv file
+        os.makedirs('RL/stats', exist_ok=True)
+        rank_results.to_csv(f'RL/stats/group_{criterion}_model_ranks.csv')
+
+        return rank_results
+
     def compute_criterions(self, dataloader: DataLoader,
                            fit_data: dict, 
                            models: list, 
@@ -832,7 +1039,13 @@ class Analyses(Plotting):
             Plots of the AIC values for each model and group.
         BIC_model_comparison: png & svg
             Plots of the BIC values for each model and group.
-        
+        group_BIC_BMC, group_BIC_BMC_between_groups, group_BIC_BMC_attributions: csv
+            Random-effects Bayesian model selection results (empirical fits only; see bayesian_model_selection).
+        group_BIC_model_ranks: csv
+            How often each model was the best to worst fit, with best-minus-worst and weighted scores (empirical fits only; see compute_model_ranks).
+        BMC_model_comparisons: png & svg
+            Plots of the Bayesian model selection results.
+
         """
 
         # =========================================== #
@@ -1013,9 +1226,35 @@ class Analyses(Plotting):
                 print(posthoc_results.round(4))
                 print('==========')
 
+        #Random-effects Bayesian model selection on the BIC (empirical fits only)
+        bmc_results = None
+        if not recovery:
+            participant_groups = fit_data[models[0]].drop_duplicates('participant').set_index('participant')['pain_group']
+            bmc_results, between_groups = self.bayesian_model_selection(individual_BIC, participant_groups, 'BIC')
+            if bmc_results is not None:
+                print('')
+                print('BIC BAYESIAN MODEL SELECTION (random effects)')
+                print('==========')
+                print(bmc_results.round(4))
+                if between_groups is not None:
+                    print('')
+                    print(between_groups.round(4).T)
+                print('==========')
+
+            #Distribution of each model's fit rank across participants (best to worst)
+            rank_results = self.compute_model_ranks(individual_BIC, participant_groups, 'BIC')
+            if rank_results is not None:
+                print('')
+                print('BIC MODEL RANKS (% of participants; weighted score from -1 = always worst to +1 = always best)')
+                print('==========')
+                print(rank_results.drop(columns='n').round(2).to_string())
+                print('==========')
+
         #Plots
         self.plot_model_comparisons(fit_AIC, diff_AIC,  'AIC_model_comparisons')
         self.plot_model_comparisons(fit_BIC, diff_BIC,  'BIC_model_comparisons')
+        if bmc_results is not None:
+            self.plot_bayesian_model_selection(bmc_results, 'BMC_model_comparisons')
 
     def run_fit_simulations(self, 
                             learning_filename: str,

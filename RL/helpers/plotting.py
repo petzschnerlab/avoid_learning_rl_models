@@ -1090,6 +1090,82 @@ class Plotting:
         #Close figure
         plt.close()
 
+    def plot_bayesian_model_selection(self, bmc_results: pd.DataFrame, save_name: str = 'BMC_model_comparisons') -> None:
+
+        """
+        Plots the results of random-effects Bayesian model selection.
+
+        Parameters
+        ----------
+        bmc_results : pd.DataFrame
+            Output of Analyses.bayesian_model_selection, indexed by (group, model), with columns 'expected_frequency',
+            'frequency_ci_lower', 'frequency_ci_upper', and 'protected_exceedance_probability'.
+        save_name : str, optional
+            The name to save the plot as. Default is 'BMC_model_comparisons'.
+
+        Returns (External)
+        ------------------
+        {save_name} : png & svg
+            a: expected model frequencies across all participants (95% credible intervals)
+            b: protected exceedance probabilities across all participants
+            c: expected model frequencies within each group (95% credible intervals)
+        """
+
+        model_dict = {'QLearning': 'Q-Learning', 'ActorCritic': 'Actor Critic', 'Relative': 'Relative', 'Advantage': 'Advantage','Hybrid2012': 'Hybrid'}
+        all_results = bmc_results.loc['all']
+        model_names = list(all_results.index)
+        models = [model_dict.get(model.split('+')[0], model) for model in model_names]
+        x = np.arange(1, len(models)+1)
+        chance = 1 / len(models)
+        groups = [g for g in bmc_results.index.get_level_values('group').unique() if g != 'all']
+
+        fig, ax = plt.subplots(1, 3 if groups else 2, figsize=(15 if groups else 10, 5))
+
+        #Expected frequencies, all participants
+        means = all_results['expected_frequency'].values
+        errors = [means - all_results['frequency_ci_lower'].values, all_results['frequency_ci_upper'].values - means]
+        ax[0].bar(x, means, color=self.get_colors('group')[0], alpha=0.9)
+        ax[0].errorbar(x, means, yerr=errors, fmt='none', ecolor='dimgray', capsize=5, elinewidth=2, alpha=1.0)
+        ax[0].set_ylabel('Expected Model\nFrequency')
+
+        #Protected exceedance probabilities, all participants
+        ax[1].bar(x, all_results['protected_exceedance_probability'].values, color=self.get_colors('group')[0], alpha=0.9)
+        ax[1].set_ylabel('Protected Exceedance\nProbability')
+
+        #Expected frequencies, each group
+        if groups:
+            width = 0.8 / len(groups)
+            for gi, (group, color) in enumerate(zip(groups, self.get_colors('group'))):
+                group_results = bmc_results.loc[group].reindex(model_names)
+                group_means = group_results['expected_frequency'].values
+                group_errors = [group_means - group_results['frequency_ci_lower'].values, group_results['frequency_ci_upper'].values - group_means]
+                offset = (gi - (len(groups)-1)/2) * width
+                ax[2].bar(x + offset, group_means, width=width, color=color, alpha=0.9, label=group.title())
+                ax[2].errorbar(x + offset, group_means, yerr=group_errors, fmt='none', ecolor='dimgray', capsize=3, elinewidth=1.5, alpha=1.0)
+            ax[2].set_ylabel('Expected Model\nFrequency')
+            ax[2].legend(frameon=False, loc='upper left')
+
+        for ai, axis in enumerate(ax):
+            if ai != 1:
+                axis.axhline(chance, color='dimgray', linestyle='--', linewidth=1, alpha=0.5) # Chance (equal frequencies)
+            axis.set_xticks(x, models)
+            plt.setp(axis.get_xticklabels(), rotation=45, ha='right', rotation_mode='anchor')
+            axis.set_xlabel('')
+            axis.set_ylim([0, 1])
+            axis.spines['top'].set_visible(False)
+            axis.spines['right'].set_visible(False)
+            axis.annotate('abc'[ai], xy=(-0.2, 1.08), xytext=(0, 0), xycoords='axes fraction', textcoords='offset points', ha='right', va='top', fontweight='bold', fontsize=16)
+
+        plt.tight_layout()
+
+        #Save the plot
+        os.makedirs('RL/plots', exist_ok=True)
+        plt.savefig(f'RL/plots/{save_name}.png')
+        plt.savefig(f'RL/plots/{save_name}.svg', format='svg')
+
+        #Close figure
+        plt.close()
+
     def get_colors(self, color_type: str = None) -> dict:
 
         """

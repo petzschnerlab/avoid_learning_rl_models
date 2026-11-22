@@ -1,6 +1,7 @@
 """
-Re-plot the AIC/BIC model comparison figures (plot_model_comparisons) from saved fits,
-without re-running any model fitting.
+Re-plot the AIC/BIC model comparison figures (plot_model_comparisons) and re-run the random-effects
+Bayesian model selection on the BIC (plot_bayesian_model_selection) from saved fits,
+without re-running any model fitting. Requires: pip install groupBMC==1.0
 
 Run from the repo root (same as RL_fit_main.py):
     python RL/lite_model_comparisons.py
@@ -16,6 +17,12 @@ Outputs (same as compute_criterions in the full pipeline):
     RL/fits/group_AIC*.csv, RL/fits/group_BIC*.csv   (overwritten)
     RL/stats/group_AIC_friedman.csv, RL/stats/group_AIC_posthoc.csv
     RL/stats/group_BIC_friedman.csv, RL/stats/group_BIC_posthoc.csv
+    RL/plots/BMC_model_comparisons.png/.svg
+    RL/stats/group_BIC_BMC.csv                  frequencies, (protected) exceedance probabilities, BOR (all + each group)
+    RL/stats/group_BIC_BMC_between_groups.csv   test of whether model frequencies differ between groups
+    RL/stats/group_BIC_BMC_attributions.csv     each participant's posterior probability of each model
+    RL/stats/group_BIC_model_ranks.csv          % of participants for whom each model was the best to worst fit,
+                                                with best-minus-worst and linearly weighted scores (all + each group)
 """
 
 import os
@@ -88,7 +95,7 @@ if __name__ == '__main__':
     dataloader = DataLoader(LEARNING_FILE, TRANSFER_FILE, number_of_participants=0)
 
     # recovery=None matches the empirical fit pipeline (also prints the fit report)
-    print('Computing AIC/BIC and plotting...')
+    print('Computing AIC/BIC, Bayesian model selection, and plotting...')
     os.makedirs('RL/plots', exist_ok=True)
     os.makedirs('RL/fits', exist_ok=True)
     Analyses().compute_criterions(dataloader, fit_data, models, dataloader.get_group_ids(), recovery=None)
