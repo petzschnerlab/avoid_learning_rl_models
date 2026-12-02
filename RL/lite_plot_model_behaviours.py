@@ -3,7 +3,7 @@ Re-plot the model-behaviour figures (plot_simulations_behaviours) from saved
 results, without re-running any fits or simulations.
 
 Run from the repo root (same as RL_fit_main.py):
-    python RL/plot_model_behaviours.py
+    python RL/lite_plot_model_behaviours.py
 
 Inputs (written by a previous fit run):
     RL/fits/modelsimulation_accuracy_data.csv
@@ -14,6 +14,11 @@ Inputs (written by a previous fit run):
 Outputs:
     RL/plots/model_behaviours/<model>_model_behaviours_supplemental.png/.svg  (raincloud)
     RL/plots/model_behaviours/<model>_model_behaviours.png/.svg               (bar)
+    RL/plots/model_behaviours/<model>_combined_sig_model_behaviours.png       (Figure 5 for the Advantage model:
+                                                                               a and b full width, c beneath)
+
+Panel c is taken from the saved parameter plots in RL/plots/fits (run lite_parameter_plots.py first
+to refresh them, e.g. at the new 300 dpi).
 """
 
 import os
@@ -63,7 +68,9 @@ def load_simulations(accuracy_file: str, choice_file: str, models: list = None) 
 
     if models is None:
         models = list(accuracy_data['model'].unique())
-    groups = list(accuracy_data['group'].unique())
+    group_order = ['no pain', 'acute pain', 'chronic pain']
+    groups = [g for g in group_order if g in accuracy_data['group'].unique()]
+    groups += [g for g in accuracy_data['group'].unique() if g not in groups]
 
     accuracy, choice_rates = {}, {}
     for model in models:
@@ -108,6 +115,6 @@ if __name__ == '__main__':
     print('Combining with parameter plots...')
     for model in models:
         analyses.plot_combined_simulations(f'{model}_combined_model_behaviours', f'{model}_model_behaviours', f'{model}-model-fits')
-        analyses.plot_combined_simulations(f'{model}_combined_sig_model_behaviours', f'{model}_model_behaviours', f'{model}-model-fits-significant', orientation='horizontal')
+        analyses.plot_combined_simulations(f'{model}_combined_sig_model_behaviours', f'{model}_model_behaviours', f'{model}-model-fits-significant', orientation='vertical')
 
     print(f'Done. Figures saved to {os.path.join(REPO_ROOT, "RL", "plots", "model_behaviours")}')
